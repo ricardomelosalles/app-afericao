@@ -1,6 +1,6 @@
 // Avisos do App Aferição no Telegram, rodando no GitHub Actions a cada 5 minutos.
-// ▶️ aferição iniciada • ⏳ não finalizada 30 min depois de iniciada
-// ⏰ não realizada 1 hora depois do horário • 🚨 temperatura CRÍTICA
+// ▶️ aferição iniciada • ⏳ não iniciada 30 min depois do horário
+// ⏰ não finalizada 1 hora depois do horário • 🚨 temperatura CRÍTICA
 // Token, chat IDs e login ficam nos Secrets do repositório (nunca neste arquivo).
 import fs from 'node:fs';
 
@@ -8,8 +8,8 @@ const AF = {
   PROJETO: 'controle-temperaturas-245',
   CHAVE_WEB: 'AIzaSyCBwsVRuqyv8mYTiRAK65_VWML44Q2WCfw', // chave pública do app (a mesma do index.html)
   HORARIOS: ['00:00', '03:00', '06:00', '09:00', '12:00', '15:00', '18:00', '21:00'],
-  APOS_INICIO_MIN: 30, // ⏳ avisa se não finalizou 30 min depois de iniciada
-  APOS_HORARIO_MIN: 60,// ⏰ avisa se não foi realizada 1 hora depois do horário
+  NAO_INICIADA_MIN: 30, // ⏳ avisa se ninguém começou 30 min depois do horário
+  APOS_HORARIO_MIN: 60, // ⏰ avisa se não foi finalizada 1 hora depois do horário
   JANELA_MIN: 150,     // não manda aviso velho (mais de 2h30 depois do prazo)
   CRITICO_HORAS: 3,    // crítico: só avisa leituras das últimas 3 horas
   TZ: 'America/Fortaleza',
@@ -117,37 +117,38 @@ async function principal() {
 
       const rodape = ['', '<i>Notificação automática do App Aferição.</i>'];
 
-      // ▶️ Iniciada  e  ⏳ não finalizada 30 min depois de iniciada
+      // ▶️ Iniciada
       if (agora - hora <= 6 * 3600000) {
         const doc = await ler(d, t);
-        if (doc && doc.iniciou && doc.iniciou >= estado.inicio) {
-          const chI = 'I ' + d + ' ' + t;
-          if (!estado.avisados[chI] && agora - doc.iniciou <= AF.JANELA_MIN * 60000) {
-            await enviar(chI, [
-              '▶️ <b>AFERIÇÃO INICIADA | TEMPERATURAS</b>', '',
-              '🏬 <b>Filial:</b> ' + AF.FILIAL,
-              '📅 <b>Horário:</b> ' + t + ' de ' + dBR,
-              '🕒 <b>Iniciada às:</b> ' + hhmm(doc.iniciou),
-              doc.fiscal ? '👤 <b>Fiscal:</b> ' + esc(doc.fiscal) : '',
-              doc.fechado ? '✅ Já finalizada.' : '', ...rodape
-            ]);
-          }
-          const limite = doc.iniciou + AF.APOS_INICIO_MIN * 60000;
-          const chN = 'N ' + d + ' ' + t;
-          if (!doc.fechado && !estado.avisados[chN] && agora >= limite && agora - limite <= AF.JANELA_MIN * 60000) {
-            await enviar(chN, [
-              '⏳ <b>AFERIÇÃO NÃO FINALIZADA | TEMPERATURAS</b>', '',
-              '🏬 <b>Filial:</b> ' + AF.FILIAL,
-              '📅 <b>Horário:</b> ' + t + ' de ' + dBR,
-              '🕒 <b>Iniciada às:</b> ' + hhmm(doc.iniciou) + ' (' + doc.qtd + ' equipamento(s) registrado(s))',
-              doc.fiscal ? '👤 <b>Fiscal:</b> ' + esc(doc.fiscal) : '',
-              '⚠️ Passaram ' + AF.APOS_INICIO_MIN + ' minutos do início sem finalizar.', ...rodape
-            ]);
-          }
+        const chI = 'I ' + d + ' ' + t;
+        if (doc && doc.iniciou && doc.iniciou >= estado.inicio && !estado.avisados[chI] && agora - doc.iniciou <= AF.JANELA_MIN * 60000) {
+          await enviar(chI, [
+            '▶️ <b>AFERIÇÃO INICIADA | TEMPERATURAS</b>', '',
+            '🏬 <b>Filial:</b> ' + AF.FILIAL,
+            '📅 <b>Horário:</b> ' + t + ' de ' + dBR,
+            '🕒 <b>Iniciada às:</b> ' + hhmm(doc.iniciou),
+            doc.fiscal ? '👤 <b>Fiscal:</b> ' + esc(doc.fiscal) : '',
+            doc.fechado ? '✅ Já finalizada.' : '', ...rodape
+          ]);
         }
       }
 
-      // ⏰ Não realizada 1 hora depois do horário
+      // ⏳ Não iniciada 30 min depois do horário
+      const limiteN = hora + AF.NAO_INICIADA_MIN * 60000;
+      const chN = 'N ' + d + ' ' + t;
+      if (cfg.horarios.includes(t) && agora >= limiteN && agora - limiteN <= AF.JANELA_MIN * 60000 && limiteN >= estado.inicio && !estado.avisados[chN]) {
+        const doc = await ler(d, t);
+        if (!(doc && (doc.qtd || doc.fechado))) {
+          await enviar(chN, [
+            '⏳ <b>AFERIÇÃO NÃO INICIADA | TEMPERATURAS</b>', '',
+            '🏬 <b>Filial:</b> ' + AF.FILIAL,
+            '📅 <b>Horário:</b> ' + t + ' de ' + dBR,
+            '⚠️ Passaram ' + AF.NAO_INICIADA_MIN + ' minutos do horário e a aferição ainda não foi iniciada.', ...rodape
+          ]);
+        }
+      }
+
+      // ⏰ Não finalizada 1 hora depois do horário
       const prazo = hora + AF.APOS_HORARIO_MIN * 60000;
       const chA = 'A ' + d + ' ' + t;
       if (cfg.horarios.includes(t) && agora >= prazo && agora - prazo <= AF.JANELA_MIN * 60000 && prazo >= estado.inicio && !estado.avisados[chA]) {
@@ -159,37 +160,5 @@ async function principal() {
             '📅 <b>Horário:</b> ' + t + ' de ' + dBR,
             '⌛ <b>Situação:</b> ' + (doc && doc.qtd ? 'iniciada às ' + hhmm(doc.iniciou) + ' e não finalizada (' + doc.qtd + ' equipamento(s) registrado(s))' : 'não iniciada'),
             doc && doc.fiscal ? '👤 <b>Fiscal:</b> ' + esc(doc.fiscal) : '',
-            '⚠️ Passou 1 hora do horário sem finalizar.', ...rodape
+            '⚠️ Passou 1 hora do horário e a aferição não foi finalizada.', ...rodape
           ]);
-        }
-      }
-
-      // 🚨 Crítico
-      if (cfg.critico && agora - hora <= 6 * 3600000) {
-        const doc = await ler(d, t);
-        if (!doc) continue;
-        for (const [id, r] of Object.entries(doc.registros)) {
-          if (!r.feito || r.status !== 'CRÍTICO') continue;
-          const em = new Date(r.atualizado || 0).getTime();
-          const chC = 'C ' + d + ' ' + t + ' ' + id;
-          if (estado.avisados[chC] || em < estado.inicio || agora - em > AF.CRITICO_HORAS * 3600000) continue;
-          await enviar(chC, [
-            '🚨 <b>TEMPERATURA CRÍTICA | AFERIÇÃO</b>', '',
-            '🏬 <b>Filial:</b> ' + AF.FILIAL,
-            '📅 <b>Horário:</b> ' + t + ' de ' + dBR,
-            '❄️ <b>Equipamento:</b> ' + esc(r.nome || 'ID ' + id),
-            '🌡️ <b>Leitura:</b> equip ' + esc(r.equip || '-') + '° / prod ' + esc(r.prod || '-') + '°' + (r.limite ? ' (faixa ' + esc(r.limite) + ')' : ''),
-            r.obs ? '📝 <b>Providência:</b> ' + esc(r.obs) : '',
-            doc.fiscal ? '👤 <b>Fiscal:</b> ' + esc(doc.fiscal) : '',
-            '🔁 O app pede reaferição em 30 minutos.', '',
-            '<i>Notificação automática do App Aferição.</i>'
-          ]);
-        }
-      }
-    }
-  }
-  } finally { gravarEstado(estado); } // guarda o que já foi avisado mesmo se der erro no meio
-  console.log('Verificação concluída. Avisos enviados: ' + enviados);
-}
-
-principal().catch(e => { console.error('ERRO: ' + e.message); process.exit(1); });
