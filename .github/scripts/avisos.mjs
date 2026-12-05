@@ -162,3 +162,35 @@ async function principal() {
             doc && doc.fiscal ? '👤 <b>Fiscal:</b> ' + esc(doc.fiscal) : '',
             '⚠️ Passou 1 hora do horário e a aferição não foi finalizada.', ...rodape
           ]);
+                  }
+      }
+
+      // 🚨 Crítico
+      if (cfg.critico && agora - hora <= 6 * 3600000) {
+        const doc = await ler(d, t);
+        if (!doc) continue;
+        for (const [id, r] of Object.entries(doc.registros)) {
+          if (!r.feito || r.status !== 'CRÍTICO') continue;
+          const em = new Date(r.atualizado || 0).getTime();
+          const chC = 'C ' + d + ' ' + t + ' ' + id;
+          if (estado.avisados[chC] || em < estado.inicio || agora - em > AF.CRITICO_HORAS * 3600000) continue;
+          await enviar(chC, [
+            '🚨 <b>TEMPERATURA CRÍTICA | AFERIÇÃO</b>', '',
+            '🏬 <b>Filial:</b> ' + AF.FILIAL,
+            '📅 <b>Horário:</b> ' + t + ' de ' + dBR,
+            '❄️ <b>Equipamento:</b> ' + esc(r.nome || 'ID ' + id),
+            '🌡️ <b>Leitura:</b> equip ' + esc(r.equip || '-') + '° / prod ' + esc(r.prod || '-') + '°' + (r.limite ? ' (faixa ' + esc(r.limite) + ')' : ''),
+            r.obs ? '📝 <b>Providência:</b> ' + esc(r.obs) : '',
+            doc.fiscal ? '👤 <b>Fiscal:</b> ' + esc(doc.fiscal) : '',
+            '🔁 O app pede reaferição em 30 minutos.', '',
+            '<i>Notificação automática do App Aferição.</i>'
+          ]);
+        }
+      }
+    }
+  }
+  } finally { gravarEstado(estado); } // guarda o que já foi avisado mesmo se der erro no meio
+  console.log('Verificação concluída. Avisos enviados: ' + enviados);
+}
+
+principal().catch(e => { console.error('ERRO: ' + e.message); process.exit(1); });
