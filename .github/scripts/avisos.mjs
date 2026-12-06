@@ -1,5 +1,5 @@
 // Avisos do App Aferição no Telegram, rodando no GitHub Actions a cada 5 minutos.
-// ▶️ aferição iniciada • ⏳ não iniciada 30 min depois do horário
+// ▶️ aferição iniciada (mesmo antes do horário previsto) • ⏳ não iniciada 30 min depois do horário
 // ⏰ não finalizada 1 hora depois do horário • 🚨 temperatura CRÍTICA
 // Token, chat IDs e login ficam nos Secrets do repositório (nunca neste arquivo).
 import fs from 'node:fs';
@@ -11,6 +11,7 @@ const AF = {
   NAO_INICIADA_MIN: 30, // ⏳ avisa se ninguém começou 30 min depois do horário
   APOS_HORARIO_MIN: 60, // ⏰ avisa se não foi finalizada 1 hora depois do horário
   JANELA_MIN: 150,     // não manda aviso velho (mais de 2h30 depois do prazo)
+  ANTECIPADA_MIN: 180, // a aferição pode começar até 3 horas antes do horário previsto
   CRITICO_HORAS: 3,    // crítico: só avisa leituras das últimas 3 horas
   TZ: 'America/Fortaleza',
   FILIAL: '245'
@@ -31,6 +32,16 @@ function config() {
 const dataTxt = ms => new Intl.DateTimeFormat('en-CA', { timeZone: AF.TZ, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(ms));
 const quando = (data, t) => new Date(data + 'T' + t + ':00-03:00').getTime(); // Fortaleza: UTC-3, sem horário de verão
 const hhmm = ms => new Intl.DateTimeFormat('pt-BR', { timeZone: AF.TZ, hour: '2-digit', minute: '2-digit' }).format(new Date(ms));
+// "2h antes do horário", "35 min depois do horário", "no horário"
+function relacaoHorario(inicio, hora) {
+  const min = Math.round((hora - inicio) / 60000);
+  const dur = m => { const h = Math.floor(m / 60), r = m % 60; return h ? h + 'h' + (r ? String(r).padStart(2, '0') : '') : r + ' min'; };
+  if (min >= 5) return dur(min) + ' antes do horário';
+  if (min <= -5) return dur(-min) + ' depois do horário';
+  return 'no horário';
+}
+// Hora de início; com a data quando for outro dia (a das 00:00 começada às 23:30 da véspera)
+const inicioTxt = (ms, d) => hhmm(ms) + (dataTxt(ms) !== d ? ' de ' + dataTxt(ms).split('-').reverse().slice(0, 2).join('/') : '');
 const esc = v => String(v ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
 function lerEstado() {
@@ -108,25 +119,27 @@ async function principal() {
   };
 
   try {
-  for (const diasAtras of [1, 0]) {
+  // Ontem, hoje e amanhã: amanhã entra para a aferição das 00:00 começada antes da meia-noite
+  for (const diasAtras of [1, 0, -1]) {
     const d = dataTxt(agora - diasAtras * 864e5);
     const dBR = d.split('-').reverse().join('/');
     for (const t of AF.HORARIOS) {
       const hora = quando(d, t);
-      if (hora > agora) continue;
+      // Olha cada horário desde 3 horas antes (aferição adiantada) até 6 horas depois
+      if (hora - agora > AF.ANTECIPADA_MIN * 60000 || agora - hora > 6 * 3600000) continue;
 
       const rodape = ['', '<i>Notificação automática do App Aferição.</i>'];
 
-      // ▶️ Iniciada
-      if (agora - hora <= 6 * 3600000) {
+      // ▶️ Iniciada: avisa assim que alguém começa, mesmo antes do horário previsto
+      {
         const doc = await ler(d, t);
         const chI = 'I ' + d + ' ' + t;
         if (doc && doc.iniciou && doc.iniciou >= estado.inicio && !estado.avisados[chI] && agora - doc.iniciou <= AF.JANELA_MIN * 60000) {
           await enviar(chI, [
             '▶️ <b>AFERIÇÃO INICIADA | TEMPERATURAS</b>', '',
             '🏬 <b>Filial:</b> ' + AF.FILIAL,
-            '📅 <b>Horário:</b> ' + t + ' de ' + dBR,
-            '🕒 <b>Iniciada às:</b> ' + hhmm(doc.iniciou),
+            '📅 <b>Horário previsto:</b> ' + t + ' de ' + dBR,
+            '🕒 <b>Iniciada às:</b> ' + inicioTxt(doc.iniciou, d) + ' (' + relacaoHorario(doc.iniciou, hora) + ')',
             doc.fiscal ? '👤 <b>Fiscal:</b> ' + esc(doc.fiscal) : '',
             doc.fechado ? '✅ Já finalizada.' : '', ...rodape
           ]);
@@ -142,7 +155,7 @@ async function principal() {
           await enviar(chN, [
             '⏳ <b>AFERIÇÃO NÃO INICIADA | TEMPERATURAS</b>', '',
             '🏬 <b>Filial:</b> ' + AF.FILIAL,
-            '📅 <b>Horário:</b> ' + t + ' de ' + dBR,
+            '📅 <b>Horário previsto:</b> ' + t + ' de ' + dBR,
             '⚠️ Passaram ' + AF.NAO_INICIADA_MIN + ' minutos do horário e a aferição ainda não foi iniciada.', ...rodape
           ]);
         }
@@ -157,16 +170,16 @@ async function principal() {
           await enviar(chA, [
             '⏰ <b>AFERIÇÃO ATRASADA | TEMPERATURAS</b>', '',
             '🏬 <b>Filial:</b> ' + AF.FILIAL,
-            '📅 <b>Horário:</b> ' + t + ' de ' + dBR,
-            '⌛ <b>Situação:</b> ' + (doc && doc.qtd ? 'iniciada às ' + hhmm(doc.iniciou) + ' e não finalizada (' + doc.qtd + ' equipamento(s) registrado(s))' : 'não iniciada'),
+            '📅 <b>Horário previsto:</b> ' + t + ' de ' + dBR,
+            '⌛ <b>Situação:</b> ' + (doc && doc.qtd ? 'iniciada às ' + (doc.iniciou ? inicioTxt(doc.iniciou, d) + ' (' + relacaoHorario(doc.iniciou, hora) + ')' : '?') + ' e não finalizada (' + doc.qtd + ' equipamento(s) registrado(s))' : 'não iniciada'),
             doc && doc.fiscal ? '👤 <b>Fiscal:</b> ' + esc(doc.fiscal) : '',
             '⚠️ Passou 1 hora do horário e a aferição não foi finalizada.', ...rodape
           ]);
-                  }
+        }
       }
 
       // 🚨 Crítico
-      if (cfg.critico && agora - hora <= 6 * 3600000) {
+      if (cfg.critico) {
         const doc = await ler(d, t);
         if (!doc) continue;
         for (const [id, r] of Object.entries(doc.registros)) {
@@ -177,7 +190,7 @@ async function principal() {
           await enviar(chC, [
             '🚨 <b>TEMPERATURA CRÍTICA | AFERIÇÃO</b>', '',
             '🏬 <b>Filial:</b> ' + AF.FILIAL,
-            '📅 <b>Horário:</b> ' + t + ' de ' + dBR,
+            '📅 <b>Horário previsto:</b> ' + t + ' de ' + dBR,
             '❄️ <b>Equipamento:</b> ' + esc(r.nome || 'ID ' + id),
             '🌡️ <b>Leitura:</b> equip ' + esc(r.equip || '-') + '° / prod ' + esc(r.prod || '-') + '°' + (r.limite ? ' (faixa ' + esc(r.limite) + ')' : ''),
             r.obs ? '📝 <b>Providência:</b> ' + esc(r.obs) : '',
