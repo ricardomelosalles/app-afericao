@@ -1,5 +1,5 @@
 // Avisos do App Aferição no Telegram, rodando no GitHub Actions a cada 5 minutos.
-// ▶️ aferição iniciada (mesmo antes do horário previsto) • ⏳ não iniciada 30 min depois do horário
+// ▶️ aferição iniciada (mesmo antes do horário previsto) • ✅ aferição finalizada • ⏳ não iniciada 30 min depois do horário
 // ⏰ não finalizada 1 hora depois do horário • 🚨 temperatura CRÍTICA
 // Token, chat IDs e login ficam nos Secrets do repositório (nunca neste arquivo).
 import fs from 'node:fs';
@@ -80,7 +80,9 @@ async function lerHorario(data, t) {
     regs[id] = { equip: txt(g.equip), prod: txt(g.prod), status: txt(g.status), obs: txt(g.obs), nome: txt(g.nome), limite: txt(g.limite), atualizado: txt(g.atualizado), feito: !!(g.feito && g.feito.booleanValue) };
   }
   const tempos = Object.values(regs).filter(r => r.feito).map(r => new Date(r.atualizado).getTime()).filter(n => !isNaN(n));
-  return { fechado: !!(f.fechado && f.fechado.booleanValue), qtd: Number(txt(f.qtd) || 0), fiscal: txt(f.fiscal), registros: regs, iniciou: tempos.length ? Math.min(...tempos) : null };
+  const sa = f.semAfericao && f.semAfericao.mapValue && f.semAfericao.mapValue.fields;
+  const fechadoEm = new Date(txt(f.fechadoEm)).getTime();
+  return { fechadoEm: isNaN(fechadoEm) ? null : fechadoEm, fechadoPor: txt(f.fechadoPor), semAf: sa ? { ausente: !!(sa.ausente && sa.ausente.booleanValue) } : null, fechado: !!(f.fechado && f.fechado.booleanValue), qtd: Number(txt(f.qtd) || 0), fiscal: txt(f.fiscal), registros: regs, iniciou: tempos.length ? Math.min(...tempos) : null };
 }
 
 async function telegram(texto, chatId) {
@@ -142,6 +144,28 @@ async function principal() {
             '🕒 <b>Iniciada às:</b> ' + inicioTxt(doc.iniciou, d) + ' (' + relacaoHorario(doc.iniciou, hora) + ')',
             doc.fiscal ? '👤 <b>Fiscal:</b> ' + esc(doc.fiscal) : '',
             doc.fechado ? '✅ Já finalizada.' : '', ...rodape
+          ]);
+        }
+      }
+
+      // ✅ Finalizada: avisa assim que o horário é finalizado (para todos os chat IDs)
+      {
+        const doc = await ler(d, t);
+        const chF = 'F ' + d + ' ' + t;
+        if (doc && doc.fechado && doc.fechadoEm && doc.fechadoEm >= estado.inicio && !estado.avisados[chF] && agora - doc.fechadoEm <= AF.JANELA_MIN * 60000) {
+          const regs = Object.values(doc.registros).filter(r => r.feito);
+          const ok = regs.filter(r => r.status === 'OK').length;
+          const at = regs.filter(r => r.status === 'ATENÇÃO').length;
+          const cr = regs.filter(r => r.status === 'CRÍTICO');
+          const quem = doc.fiscal || doc.fechadoPor;
+          await enviar(chF, [
+            '✅ <b>AFERIÇÃO FINALIZADA | TEMPERATURAS</b>', '',
+            '🏬 <b>Filial:</b> ' + AF.FILIAL,
+            '📅 <b>Horário previsto:</b> ' + t + ' de ' + dBR,
+            '🕒 <b>Finalizada às:</b> ' + hhmm(doc.fechadoEm),
+            quem ? '👤 <b>Fiscal:</b> ' + esc(quem) : '',
+            doc.semAf ? '📝 <b>Finalizada SEM aferição</b> (' + (doc.semAf.ausente ? 'gerência ausente, com justificativa' : 'com assinatura da gerência') + ').' : '📊 <b>Equipamentos:</b> ' + regs.length + ' aferido(s) — ' + ok + ' OK, ' + at + ' atenção, ' + cr.length + ' crítico',
+            !doc.semAf && cr.length ? '🚨 <b>Críticos:</b> ' + cr.slice(0, 10).map(r => esc(r.nome || 'equipamento')).join(', ') + (cr.length > 10 ? ' e mais ' + (cr.length - 10) : '') : '', ...rodape
           ]);
         }
       }
